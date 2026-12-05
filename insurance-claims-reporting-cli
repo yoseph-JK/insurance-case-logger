@@ -1,0 +1,263 @@
+import tkinter as tk
+from tkinter import filedialog
+import os
+import sqlite3
+import shutil
+import csv
+
+# Ensure receipts folder exists
+RECEIPTS_FOLDER = "receipts"
+os.makedirs(RECEIPTS_FOLDER, exist_ok=True)
+
+# Initialize database
+conn = sqlite3.connect("report.db")
+cursor = conn.cursor()
+cursor.execute("""
+    CREATE TABLE IF NOT EXISTS transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        number TEXT,
+        house TEXT,
+        date TEXT,
+        amount_inquired TEXT,
+        amount_paid TEXT,
+        receipt_path TEXT
+    )
+""")
+conn.commit()
+
+
+# --- Style Config ---
+BG_COLOR = "#1e1e1e"
+FG_COLOR = "#ffffff"
+ENTRY_BG = "#2b2b2b"
+BUTTON_BG = "#3a3a3a"
+BUTTON_FG = "#ffffff"
+FONT = ("Open Sans", 10)
+
+# --- Main Window ---
+root = tk.Tk()
+root.resizable(True, True)  
+root.title("Reporting Form")
+root.geometry("400x520")
+root.configure(bg=BG_COLOR)
+root.attributes('-topmost', True)
+# Create scrollable container
+container = tk.Frame(root)
+container.pack(fill="both", expand=True)
+
+canvas = tk.Canvas(container, bg="#1e1e1e", highlightthickness=0)
+scrollbar = tk.Scrollbar(container, orient="vertical", command=canvas.yview)
+scrollable_frame = tk.Frame(canvas, bg="#1e1e1e")
+
+# Update scroll region when form grows
+scrollable_frame.bind(
+    "<Configure>",
+    lambda e: canvas.configure(
+        scrollregion=canvas.bbox("all")
+    )
+)
+
+canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+canvas.configure(yscrollcommand=scrollbar.set)
+def _on_mousewheel(event):
+    canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+# Windows bindings
+canvas.bind_all("<MouseWheel>", _on_mousewheel)
+
+# macOS support (if needed)
+canvas.bind_all("<Button-4>", lambda e: canvas.yview_scroll(-1, "units"))
+canvas.bind_all("<Button-5>", lambda e: canvas.yview_scroll(1, "units"))
+
+canvas.pack(side="left", fill="both", expand=True)
+scrollbar.pack(side="right", fill="y")
+
+scrollable_frame.grid_columnconfigure(0, weight=1)  # Center child in canvas
+
+inner_wrapper = tk.Frame(scrollable_frame, bg=BG_COLOR)
+inner_wrapper.grid(row=0, column=0, padx=20, pady=20, sticky="n")
+
+form_frame = inner_wrapper
+form_frame.columnconfigure(0, weight=1)
+form_frame.columnconfigure(1, weight=1)
+
+# --- Helper Functions ---
+def create_label(parent, text):
+    return tk.Label(parent, text=text, bg=BG_COLOR, fg=FG_COLOR, font=FONT, anchor="w")
+
+def create_entry(parent):
+    entry = tk.Entry(parent, bg=ENTRY_BG, fg=FG_COLOR, insertbackground=FG_COLOR,
+                     relief="flat", font=FONT)
+    entry.configure(highlightthickness=1, highlightbackground="#333", bd=1)
+    return entry
+
+# --- Form Fields ---
+fields = {}
+
+labels = [
+    ("Number", "number"),
+    ("House", "house"),
+    ("Description", "description"),
+    ("Date From", "date_from"),
+    ("Date To", "date_to"),
+    ("Amount of Money Inquired", "amount_inquired"),
+    ("Amount of Money Paid", "amount_paid"),
+    ("Receipt Evidence (image entry)", "receipt")
+]
+
+for idx, (label_text, key) in enumerate(labels):
+    create_label(form_frame, label_text).grid(row=idx*2, column=0, columnspan=2, sticky="w", pady=(10, 0))
+
+    if key == "description":
+        entry = tk.Text(
+            form_frame,
+            height=4,
+            font=FONT,
+            bg=ENTRY_BG,
+            fg=FG_COLOR,
+            insertbackground=FG_COLOR,
+            wrap="word"
+        )
+        entry.grid(row=idx*2+1, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+    else:
+        entry = create_entry(form_frame)
+        entry.grid(row=idx*2+1, column=0, columnspan=2, sticky="ew", pady=(0, 5), ipady=4)
+
+    fields[key] = entry
+
+form_frame.columnconfigure(0, weight=1)
+form_frame.columnconfigure(1, weight=1)
+
+form_frame.columnconfigure(0, weight=1)
+
+# --- Image Attachment ---
+image_path = tk.StringVar()
+
+def select_image():
+    file_path = filedialog.askopenfilename(
+        title="Select Receipt Image",
+        filetypes=[("Image Files", "*.jpg *.jpeg *.png *.gif")]
+    )
+    if file_path:
+        image_path.set(file_path)
+        image_label.config(text=os.path.basename(file_path), fg=FG_COLOR)
+
+create_label(form_frame, "Receipt Evidence y Inquired").grid(row=10, column=0, columnspan=2, sticky="w", pady=(10, 0))
+
+# Add an empty spacer to push everything below down
+tk.Label(form_frame, text="", bg=BG_COLOR).grid(row=11, column=0)
+
+# --- FIXED: create widgets first, then grid ---
+browse_btn = tk.Button(
+    form_frame, text="Browse", command=select_image,
+    bg=BUTTON_BG, fg=BUTTON_FG, relief="flat", font=FONT
+)
+image_label = tk.Label(form_frame, text="No file selected", bg=BG_COLOR, fg="gray", font=("Segoe UI", 9, "italic"))
+
+browse_btn.grid(row=11, column=0, sticky="ew", pady=(0, 5), ipady=4)
+image_label.grid(row=11, column=1, sticky="w", padx=(10, 0))
+
+# --- Submit Function ---
+def on_submit():
+    values = {}
+
+    # Extract data from fields
+    for key, widget in fields.items():
+        if key == "description":
+            values[key] = widget.get("1.0", tk.END).strip()  # From Text widget
+        else:
+            values[key] = widget.get().strip()
+
+    receipt = image_path.get()
+
+    # Validate required fields (excluding receipt)
+    required_keys = ["number", "house", "description", "date_from", "date_to", "amount_inquired", "amount_paid"]
+    if not all(values.get(k) for k in required_keys):
+        print(" Please fill in all required fields.")
+        return
+
+    # Copy receipt image to folder
+    receipt_filename = os.path.basename(receipt) if receipt else ""
+    stored_path = os.path.join(RECEIPTS_FOLDER, receipt_filename)
+
+    if receipt and os.path.exists(receipt):
+        shutil.copy(receipt, stored_path)
+    else:
+        stored_path = ""
+
+    # Concatenate the date range into one string for now
+    full_date_range = f"{values['date_from']} to {values['date_to']}"
+
+    # Save to database or CSV — assuming you're using CSV now
+    with open("Report.csv", "a", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            values["number"],
+            values["house"],
+            values["description"],
+            values["date_from"],
+            values["date_to"],
+            values["amount_inquired"],
+            values["amount_paid"],
+            stored_path
+        ])
+
+    print("Data saved to CSV successfully.")
+    on_reset()
+
+# --- Reset Function ---
+def on_reset():
+    for key, widget in fields.items():
+        if isinstance(widget, tk.Text):
+            widget.delete("1.0", tk.END)  # Clear Text widget
+        else:
+            widget.delete(0, tk.END)      # Clear Entry widget
+    image_path.set("")
+    image_label.config(text="No file selected", fg="gray")
+
+def export_to_csv():
+    cursor.execute("SELECT * FROM transactions")
+    rows = cursor.fetchall()
+    headers = [desc[0] for desc in cursor.description]
+
+    if not rows:
+        print(" No data to export.")
+        return
+
+    with open("transactions_export.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        writer.writerows(rows)
+
+    print(" Data exported to transactions_export.csv")
+
+
+last_row = form_frame.grid_size()[1]  
+# --- Button Frame ---
+
+button_frame = tk.Frame(form_frame, bg=BG_COLOR)
+button_frame.grid(row=last_row, column=0, columnspan=2, pady=(10, 10), sticky="ew")
+
+button_frame.columnconfigure(0, weight=1)
+button_frame.columnconfigure(1, weight=1)
+
+submit_btn = tk.Button(
+    button_frame, text="Submit", command=on_submit,
+    bg="#007acc", fg="white", relief="flat", font=FONT
+)
+submit_btn.grid(row=0, column=0, sticky="ew", padx=(0, 5), ipady=6)
+
+reset_btn = tk.Button(
+    button_frame, text="Reset", command=on_reset,
+    bg="#5a5a5a", fg="white", relief="flat", font=FONT
+)
+reset_btn.grid(row=0, column=1, sticky="ew", padx=(5, 0), ipady=6)
+
+export_btn = tk.Button(
+    button_frame, text="Export to CSV", command=export_to_csv,
+    bg="#444", fg="white", relief="flat", font=FONT
+)
+export_btn.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0), ipady=5)
+
+# --- Run App ---
+root.mainloop()
